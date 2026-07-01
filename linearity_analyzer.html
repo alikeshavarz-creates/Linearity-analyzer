@@ -1,0 +1,712 @@
+﻿<!--
+================================================================================
+  LINEARITY ANALYZER — Single-File Browser App
+  Author  : AI Assistant (PyScript + Pyodide)
+  Version : 1.0.0
+================================================================================
+
+  HOW TO USE:
+  -----------
+  1. Open "linearity_analyzer.html" by double-clicking it in Chrome, Edge,
+     or Firefox (internet connection required for first load; cached after).
+  2. Wait for the status bar at the top to turn green ("Python Ready").
+  3. Click "Generate Sample Data" to test immediately, OR
+     drag-and-drop (or click) the upload area to load your own CSV file.
+  4. Your CSV must have a header row. Any column that is numeric can be
+     used as X or Y.
+  5. Choose the X and Y columns from the dropdowns.
+  6. Click "Analyze Linearity" and explore the interactive chart + results card.
+  7. Click "Download Results" to save the metrics as JSON.
+
+  DEPENDENCIES (loaded via CDN -- no install required):
+  - Bootstrap 5.3          : UI framework
+  - PyScript 2024.2.1      : Runs Python in the browser via Pyodide/WASM
+  - numpy, scipy, pandas   : Data processing (installed via micropip)
+  - plotly                 : Interactive charting (installed via micropip)
+
+  NOTES:
+  - All Python code lives inside <script type="py"> tags.
+  - The file is 100% client-side -- nothing is sent to any server.
+================================================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linearity Analyzer</title>
+  <meta name="description" content="Interactive browser-based linearity / linear-regression analyzer powered by PyScript and Plotly." />
+
+  <!-- Bootstrap 5 -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" />
+
+  <!-- PyScript -->
+  <link rel="stylesheet" href="https://pyscript.net/releases/2024.2.1/core.css" />
+  <script type="module" src="https://pyscript.net/releases/2024.2.1/core.js"></script>
+
+  <!-- Plotly (must load before PyScript uses it) -->
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+
+  <style>
+    :root {
+      --grad-start : #fdf6ec;
+      --grad-end   : #6f3fc4;
+      --accent     : #7c4dda;
+      --accent-dk  : #5a35b0;
+      --surface    : #ffffff;
+      --surface2   : #f8f5ff;
+      --text       : #1e1b2e;
+      --muted      : #6b7280;
+      --border     : #e2d9f3;
+      --green      : #16a34a;
+      --orange     : #ea580c;
+      --red        : #dc2626;
+      --radius     : 1rem;
+    }
+    body {
+      background: #f3f0fa;
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+    }
+    .site-header {
+      background: linear-gradient(135deg, var(--grad-start) 0%, var(--grad-end) 100%);
+      padding: 3rem 1rem 2.5rem;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .site-header::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(ellipse at 70% 20%, rgba(255,255,255,.18) 0%, transparent 60%);
+      pointer-events: none;
+    }
+    .site-header h1 {
+      font-size: clamp(1.8rem, 4vw, 3rem);
+      font-weight: 800;
+      color: #fff;
+      letter-spacing: -.5px;
+      text-shadow: 0 2px 8px rgba(0,0,0,.25);
+    }
+    .site-header p { color: rgba(255,255,255,.85); font-size: 1.05rem; max-width: 540px; margin: .5rem auto 0; }
+    #py-status {
+      display: inline-flex; align-items: center; gap: .4rem;
+      padding: .35rem .9rem; border-radius: 99px; font-size: .8rem;
+      font-weight: 600; letter-spacing: .3px;
+      transition: background .4s, color .4s; margin-top: 1rem;
+    }
+    #py-status.loading { background: rgba(255,255,255,.2); color: #fff; }
+    #py-status.ready   { background: #dcfce7; color: #166534; }
+    #py-status.error   { background: #fee2e2; color: #991b1b; }
+    #py-status .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pulse 1.4s infinite; }
+    #py-status.ready .dot, #py-status.error .dot { animation: none; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+    .main-card {
+      background: var(--surface); border-radius: var(--radius);
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 32px rgba(111,63,196,.08);
+      padding: 2rem; margin-bottom: 1.5rem;
+    }
+    #drop-zone {
+      border: 2.5px dashed var(--border); border-radius: var(--radius);
+      background: var(--surface2); padding: 3rem 2rem; text-align: center;
+      cursor: pointer; transition: border-color .25s, background .25s, transform .15s;
+      position: relative;
+    }
+    #drop-zone:hover, #drop-zone.drag-over { border-color: var(--accent); background: #ede9ff; transform: translateY(-2px); }
+    #drop-zone .dz-icon { font-size: 3rem; color: var(--accent); margin-bottom: .75rem; display: block; transition: transform .25s; }
+    #drop-zone:hover .dz-icon { transform: scale(1.12) translateY(-4px); }
+    #drop-zone input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+    #drop-zone .dz-title { font-size: 1.15rem; font-weight: 700; color: var(--text); }
+    #drop-zone .dz-sub   { font-size: .88rem; color: var(--muted); margin-top: .3rem; }
+    .section-label { font-size: .7rem; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent); margin-bottom: .6rem; }
+    #preview-section { display: none; }
+    .table-preview-wrap { overflow-x: auto; border-radius: .6rem; border: 1px solid var(--border); }
+    .table-preview-wrap table { margin: 0; font-size: .82rem; white-space: nowrap; }
+    .table-preview-wrap thead th { background: var(--surface2); color: var(--accent-dk); font-weight: 700; border-bottom: 2px solid var(--border); }
+    .table-preview-wrap tbody tr:hover { background: #f5f0ff; }
+    #selector-section { display: none; }
+    .form-select { border-color: var(--border); border-radius: .55rem; }
+    .form-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124,77,218,.15); }
+    #btn-analyze {
+      background: linear-gradient(135deg, var(--accent), var(--accent-dk));
+      border: none; border-radius: .65rem; font-weight: 700; font-size: 1rem;
+      padding: .75rem 2.2rem; letter-spacing: .3px;
+      box-shadow: 0 4px 16px rgba(124,77,218,.35);
+      transition: transform .15s, box-shadow .15s, opacity .15s;
+    }
+    #btn-analyze:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(124,77,218,.45); }
+    #btn-analyze:active:not(:disabled) { transform: translateY(0); }
+    #btn-analyze:disabled { opacity: .65; }
+    #btn-sample { border-radius: .65rem; font-weight: 600; border: 2px solid var(--accent); color: var(--accent); background: transparent; transition: all .2s; }
+    #btn-sample:hover { background: var(--accent); color: #fff; }
+    .spinner-border-sm { width: 1rem; height: 1rem; }
+    #results-section { display: none; }
+    .metric-card { background: var(--surface2); border: 1px solid var(--border); border-radius: .8rem; padding: 1.2rem 1.5rem; text-align: center; }
+    .metric-card .metric-label { font-size: .72rem; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-bottom: .3rem; }
+    .metric-card .metric-value { font-size: 1.6rem; font-weight: 800; line-height: 1; }
+    .metric-card .metric-sub { font-size: .78rem; color: var(--muted); margin-top: .25rem; }
+    .r2-green  { color: var(--green); }
+    .r2-orange { color: var(--orange); }
+    .r2-red    { color: var(--red); }
+    .quality-badge { display: inline-block; padding: .3rem .9rem; border-radius: 99px; font-size: .78rem; font-weight: 700; letter-spacing: .5px; }
+    .badge-excellent { background:#dcfce7; color:#166534; }
+    .badge-moderate  { background:#ffedd5; color:#9a3412; }
+    .badge-poor      { background:#fee2e2; color:#991b1b; }
+    #chart-container { border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; min-height: 420px; }
+    #error-box { display: none; border-radius: .65rem; background: #fff5f5; border: 1px solid #fca5a5; padding: 1rem 1.25rem; color: var(--red); font-weight: 600; }
+    #btn-download { border-radius: .65rem; font-weight: 600; background: #fff; border: 2px solid var(--accent); color: var(--accent); transition: all .2s; }
+    #btn-download:hover { background: var(--accent); color: #fff; }
+    .site-footer { text-align: center; padding: 1.5rem; color: var(--muted); font-size: .82rem; }
+    @media (max-width: 576px) { .main-card { padding: 1.25rem; } }
+  </style>
+</head>
+<body>
+
+<header class="site-header">
+  <h1><i class="bi bi-graph-up-arrow me-2"></i>Linearity Analyzer</h1>
+  <p>Upload a CSV, choose X &amp; Y columns, and get instant regression statistics &mdash; all inside your browser.</p>
+  <div id="py-status" class="loading">
+    <span class="dot"></span>
+    <span id="py-status-text">Loading Python environment&hellip;</span>
+  </div>
+</header>
+
+<main class="container" style="max-width:860px; padding:2rem 1rem;">
+
+  <div class="main-card">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <div class="section-label mb-0"><i class="bi bi-upload me-1"></i>Data Source</div>
+      <button id="btn-sample" class="btn btn-sm" onclick="generateSampleData()">
+        <i class="bi bi-stars me-1"></i>Generate Sample Data
+      </button>
+    </div>
+    <div id="drop-zone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
+      <input type="file" id="file-input" accept=".csv" onchange="handleFileSelect(event)" />
+      <span class="dz-icon"><i class="bi bi-filetype-csv"></i></span>
+      <div class="dz-title">Drop your CSV here, or click to browse</div>
+      <div class="dz-sub">Upload a CSV with X and Y columns &bull; max 10 MB</div>
+    </div>
+    <div id="file-info" class="mt-2" style="display:none;">
+      <span class="badge bg-light text-dark border" style="font-size:.82rem;">
+        <i class="bi bi-file-earmark-text me-1"></i>
+        <span id="file-name-badge"></span>
+      </span>
+    </div>
+  </div>
+
+  <div id="error-box" class="mb-3">
+    <i class="bi bi-exclamation-triangle-fill me-2"></i>
+    <span id="error-msg"></span>
+  </div>
+
+  <div class="main-card" id="preview-section">
+    <div class="section-label"><i class="bi bi-table me-1"></i>Data Preview (first 10 rows)</div>
+    <div class="table-preview-wrap mb-4">
+      <table class="table table-sm table-hover" id="preview-table"></table>
+    </div>
+    <div class="row g-3" id="selector-section">
+      <div class="col-sm-6">
+        <label class="form-label fw-semibold" for="x-col">X Column (Independent Variable)</label>
+        <select class="form-select" id="x-col"></select>
+      </div>
+      <div class="col-sm-6">
+        <label class="form-label fw-semibold" for="y-col">Y Column (Dependent Variable)</label>
+        <select class="form-select" id="y-col"></select>
+      </div>
+      <div class="col-12 pt-1">
+        <button id="btn-analyze" class="btn btn-primary" onclick="triggerAnalysis()" disabled>
+          <span id="btn-analyze-text"><i class="bi bi-cpu me-2"></i>Analyze Linearity</span>
+          <span id="btn-analyze-spinner" style="display:none;">
+            <span class="spinner-border spinner-border-sm me-2" role="status"></span>Analyzing&hellip;
+          </span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="results-section">
+    <div class="main-card p-0 overflow-hidden mb-3">
+      <div id="chart-container"></div>
+    </div>
+    <div class="main-card">
+      <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-4">
+        <div>
+          <div class="section-label mb-1"><i class="bi bi-bar-chart-line me-1"></i>Regression Summary</div>
+          <span id="quality-badge" class="quality-badge"></span>
+        </div>
+        <button id="btn-download" class="btn btn-sm" onclick="downloadResults()">
+          <i class="bi bi-download me-1"></i>Download Results (JSON)
+        </button>
+      </div>
+      <div class="row g-3">
+        <div class="col-6 col-md-3">
+          <div class="metric-card">
+            <div class="metric-label">R&sup2; Value</div>
+            <div class="metric-value" id="res-r2">&#8212;</div>
+            <div class="metric-sub">Coefficient of determination</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="metric-card">
+            <div class="metric-label">Slope</div>
+            <div class="metric-value text-primary" id="res-slope">&#8212;</div>
+            <div class="metric-sub">&Delta;y per unit x</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="metric-card">
+            <div class="metric-label">Intercept</div>
+            <div class="metric-value text-secondary" id="res-intercept">&#8212;</div>
+            <div class="metric-sub">y when x = 0</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="metric-card">
+            <div class="metric-label">P-value</div>
+            <div class="metric-value" id="res-pval" style="font-size:1.15rem;">&#8212;</div>
+            <div class="metric-sub">Significance of slope</div>
+          </div>
+        </div>
+      </div>
+      <div class="d-flex align-items-center gap-3 mt-3 p-3 rounded" style="background:var(--surface2); border:1px solid var(--border);">
+        <i class="bi bi-info-circle text-primary fs-5"></i>
+        <div style="font-size:.88rem;">
+          <span id="res-equation" class="fw-semibold d-block"></span>
+          <span id="res-n" class="text-muted"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<footer class="site-footer">
+  Linearity Analyzer &bull; Runs 100% in your browser &bull; No data leaves your device
+</footer>
+
+<script>
+  /* ----------------------------------------------------------------
+     JavaScript: file handling, drag-drop, UI helpers
+  ---------------------------------------------------------------- */
+  var csvRawText = null;
+  var lastResults = null;
+
+  function handleDragOver(e) {
+    e.preventDefault();
+    document.getElementById('drop-zone').classList.add('drag-over');
+  }
+  function handleDragLeave(e) {
+    document.getElementById('drop-zone').classList.remove('drag-over');
+  }
+  function handleDrop(e) {
+    e.preventDefault();
+    document.getElementById('drop-zone').classList.remove('drag-over');
+    var file = e.dataTransfer.files[0];
+    if (file) loadFile(file);
+  }
+  function handleFileSelect(e) {
+    var file = e.target.files[0];
+    if (file) loadFile(file);
+  }
+  function loadFile(file) {
+    if (!file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv') {
+      showError('Please upload a valid CSV file (.csv extension).');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showError('File is too large (max 10 MB).');
+      return;
+    }
+    clearError();
+    var reader = new FileReader();
+    reader.onload = function(e) {
+      csvRawText = e.target.result;
+      document.getElementById('file-name-badge').textContent = file.name;
+      document.getElementById('file-info').style.display = 'block';
+      if (window.pyReady) {
+        window.pyLoadCSV(csvRawText);
+      } else {
+        showError('Python environment is still loading. Please wait a moment and try again.');
+      }
+    };
+    reader.onerror = function() { showError('Could not read file.'); };
+    reader.readAsText(file);
+  }
+  function generateSampleData() {
+    var n = 80;
+    var rows = ['x,y'];
+    for (var i = 0; i < n; i++) {
+      var x = (Math.random() * 20 - 10).toFixed(4);
+      var y = (2 * parseFloat(x) + 5 + (Math.random() * 6 - 3)).toFixed(4);
+      rows.push(x + ',' + y);
+    }
+    csvRawText = rows.join('\n');
+    document.getElementById('file-name-badge').textContent = 'sample_data.csv (y=2x+5+noise)';
+    document.getElementById('file-info').style.display = 'block';
+    clearError();
+    if (window.pyReady) {
+      window.pyLoadCSV(csvRawText);
+    } else {
+      showError('Python environment is still loading. Please wait a moment and try again.');
+    }
+  }
+  function triggerAnalysis() {
+    clearError();
+    setAnalyzeLoading(true);
+    if (window.pyAnalyze) {
+      window.pyAnalyze(
+        document.getElementById('x-col').value,
+        document.getElementById('y-col').value
+      );
+    }
+  }
+  function renderPreviewTable(headers, rows) {
+    var table = document.getElementById('preview-table');
+    var html = '<thead><tr>';
+    for (var i = 0; i < headers.length; i++) {
+      html += '<th>' + escHtml(String(headers[i])) + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+    for (var r = 0; r < rows.length; r++) {
+      html += '<tr>';
+      for (var c = 0; c < rows[r].length; c++) {
+        html += '<td>' + escHtml(String(rows[r][c])) + '</td>';
+      }
+      html += '</tr>';
+    }
+    html += '</tbody>';
+    table.innerHTML = html;
+
+    var xSel = document.getElementById('x-col');
+    var ySel = document.getElementById('y-col');
+    xSel.innerHTML = '';
+    ySel.innerHTML = '';
+    for (var h = 0; h < headers.length; h++) {
+      var opt1 = document.createElement('option');
+      opt1.value = String(headers[h]);
+      opt1.textContent = String(headers[h]);
+      xSel.appendChild(opt1);
+      var opt2 = document.createElement('option');
+      opt2.value = String(headers[h]);
+      opt2.textContent = String(headers[h]);
+      ySel.appendChild(opt2);
+    }
+    if (headers.length > 1) ySel.selectedIndex = 1;
+
+    document.getElementById('preview-section').style.display = 'block';
+    document.getElementById('selector-section').style.display = 'flex';
+    document.getElementById('btn-analyze').disabled = false;
+  }
+  function renderResults(results) {
+    lastResults = results;
+    var r2 = parseFloat(results.r_squared);
+    var r2El = document.getElementById('res-r2');
+    r2El.textContent = r2.toFixed(4);
+    r2El.className = 'metric-value ' + (r2 > 0.8 ? 'r2-green' : r2 > 0.5 ? 'r2-orange' : 'r2-red');
+    var badge = document.getElementById('quality-badge');
+    if (r2 > 0.8) { badge.textContent = '\u2736 Excellent linear fit'; badge.className = 'quality-badge badge-excellent'; }
+    else if (r2 > 0.5) { badge.textContent = '\u25c8 Moderate linear fit'; badge.className = 'quality-badge badge-moderate'; }
+    else { badge.textContent = '\u2715 Poor linear fit'; badge.className = 'quality-badge badge-poor'; }
+    document.getElementById('res-slope').textContent = parseFloat(results.slope).toFixed(4);
+    document.getElementById('res-intercept').textContent = parseFloat(results.intercept).toFixed(4);
+    document.getElementById('res-pval').textContent = parseFloat(results.p_value).toExponential(3);
+    var slope = parseFloat(results.slope);
+    var intercept = parseFloat(results.intercept);
+    var sign = intercept >= 0 ? '+' : '\u2212';
+    document.getElementById('res-equation').textContent =
+      'Equation: y = ' + slope.toFixed(4) + 'x ' + sign + ' ' + Math.abs(intercept).toFixed(4);
+    document.getElementById('res-n').textContent = 'Based on ' + results.n + ' data points';
+    document.getElementById('results-section').style.display = 'block';
+    setAnalyzeLoading(false);
+    setTimeout(function() {
+      document.getElementById('results-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 100);
+  }
+  function renderPlotly(figJsonStr) {
+    var figData = JSON.parse(figJsonStr);
+    Plotly.newPlot('chart-container', figData.data, figData.layout, {
+      responsive: true, displayModeBar: true,
+      modeBarButtonsToRemove: ['lasso2d', 'select2d']
+    });
+  }
+  function downloadResults() {
+    if (!lastResults) return;
+    var blob = new Blob([JSON.stringify(lastResults, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = 'linearity_results.json'; a.click();
+    URL.revokeObjectURL(url);
+  }
+  function showError(msg) {
+    document.getElementById('error-msg').textContent = msg;
+    document.getElementById('error-box').style.display = 'block';
+    setAnalyzeLoading(false);
+    console.error('[Linearity Analyzer]', msg);
+  }
+  function clearError() {
+    document.getElementById('error-box').style.display = 'none';
+  }
+  function setAnalyzeLoading(loading) {
+    var btn = document.getElementById('btn-analyze');
+    document.getElementById('btn-analyze-text').style.display   = loading ? 'none' : 'inline';
+    document.getElementById('btn-analyze-spinner').style.display = loading ? 'inline' : 'none';
+    btn.disabled = loading;
+  }
+  function setPyStatus(state, text) {
+    var el = document.getElementById('py-status');
+    el.className = 'loading ' + state;
+    document.getElementById('py-status-text').textContent = text;
+  }
+  function escHtml(str) {
+    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+              .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+</script>
+
+<!-- PyScript config: declare packages for Pyodide to install -->
+<script type="py" config='{"packages":["numpy","scipy","pandas","plotly"]}'>
+# ============================================================
+#  LINEARITY ANALYZER -- PyScript / Pyodide Backend
+#  Runs entirely in WebAssembly inside the browser.
+# ============================================================
+
+import json
+import io
+import traceback
+
+import numpy as np
+import pandas as pd
+from scipy.stats import linregress
+import plotly.graph_objects as go
+
+from pyscript import window
+
+# ── Notify JavaScript that Python is ready ──────────────────
+window.pyReady = True
+window.setPyStatus("ready", "Python Ready \u2713")
+
+# ── Global: holds the currently loaded DataFrame ────────────
+_current_df = None
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 1: assess_linearity()
+#  Core statistical function -- pure Python/NumPy/SciPy.
+# ────────────────────────────────────────────────────────────
+def assess_linearity(x, y):
+    """
+    Perform OLS linear regression and return key metrics.
+
+    Parameters
+    ----------
+    x : array-like  -- independent variable
+    y : array-like  -- dependent variable
+
+    Returns
+    -------
+    dict  {r_squared, slope, intercept, n, p_value, [note]}
+    """
+    # Convert to float arrays
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+
+    if x.shape != y.shape:
+        raise ValueError("X and Y must have the same number of elements.")
+
+    # Drop NaN / Inf pairs and warn
+    mask = np.isfinite(x) & np.isfinite(y)
+    n_orig = len(x)
+    x, y = x[mask], y[mask]
+    n = len(x)
+
+    if n < n_orig:
+        dropped = n_orig - n
+        print(f"[Warning] Dropped {dropped} row(s) containing NaN/Inf.")
+
+    # Require at least 3 valid points
+    if n < 3:
+        raise ValueError(
+            f"Need at least 3 valid data points; only {n} found after removing NaN/Inf."
+        )
+
+    # Handle zero variance in X
+    if np.var(x) == 0:
+        return {
+            "r_squared": 0.0,
+            "slope":     0.0,
+            "intercept": float(np.mean(y)),
+            "n":         int(n),
+            "p_value":   1.0,
+            "note": "X has zero variance (all values identical). R\u00b2 is undefined and returned as 0.",
+        }
+
+    # scipy linregress
+    result    = linregress(x, y)
+    r_squared = result.rvalue ** 2
+
+    return {
+        "r_squared": float(r_squared),
+        "slope":     float(result.slope),
+        "intercept": float(result.intercept),
+        "n":         int(n),
+        "p_value":   float(result.pvalue),
+    }
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 2: build_plotly_figure()
+#  Builds an interactive scatter + regression-line chart.
+# ────────────────────────────────────────────────────────────
+def build_plotly_figure(x_vals, y_vals, results, x_label, y_label):
+    """Return a Plotly figure as a JSON string."""
+    x_arr = np.asarray(x_vals, dtype=float)
+    y_arr = np.asarray(y_vals, dtype=float)
+    mask  = np.isfinite(x_arr) & np.isfinite(y_arr)
+    xp, yp = x_arr[mask], y_arr[mask]
+
+    # Regression line
+    x_line = np.linspace(xp.min(), xp.max(), 200)
+    y_line = results["slope"] * x_line + results["intercept"]
+
+    scatter = go.Scatter(
+        x=xp.tolist(), y=yp.tolist(), mode="markers", name="Data",
+        marker=dict(color="#6f3fc4", size=8, opacity=0.75,
+                    line=dict(width=1, color="#fff")),
+    )
+    line = go.Scatter(
+        x=x_line.tolist(), y=y_line.tolist(), mode="lines",
+        name=f"Fit: y = {results['slope']:.4f}x + {results['intercept']:.4f}",
+        line=dict(color="#ef4444", width=3),
+    )
+    layout = go.Layout(
+        title=dict(
+            text=f"<b>Linear Regression \u2014 R\u00b2 = {results['r_squared']:.4f}</b>",
+            font=dict(size=18, family="Segoe UI, system-ui, sans-serif"),
+            x=0.5, xanchor="center",
+        ),
+        xaxis=dict(title=x_label, showgrid=True, gridcolor="#e5e7eb",
+                   zeroline=True, zerolinecolor="#d1d5db"),
+        yaxis=dict(title=y_label, showgrid=True, gridcolor="#e5e7eb",
+                   zeroline=True, zerolinecolor="#d1d5db"),
+        paper_bgcolor="#ffffff", plot_bgcolor="#fafafa",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02,
+                    xanchor="right", x=1),
+        margin=dict(l=60, r=30, t=80, b=60),
+        font=dict(family="Segoe UI, system-ui, sans-serif", size=13),
+        hovermode="closest",
+    )
+    return go.Figure(data=[scatter, line], layout=layout).to_json()
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 3: py_load_csv()
+#  Called from JavaScript after a CSV file is read.
+# ────────────────────────────────────────────────────────────
+def py_load_csv(csv_text):
+    global _current_df
+    try:
+        _current_df = pd.read_csv(io.StringIO(str(csv_text)))
+
+        if _current_df.empty:
+            window.showError("The CSV file is empty.")
+            return
+        if len(_current_df.columns) < 2:
+            window.showError("The CSV must have at least 2 columns.")
+            return
+
+        headers  = list(_current_df.columns)
+        rows_raw = _current_df.head(10).fillna("").values.tolist()
+
+        # Build JS-safe arrays using json round-trip
+        window.renderPreviewTable(
+            window.JSON.parse(json.dumps(headers)),
+            window.JSON.parse(json.dumps(rows_raw)),
+        )
+    except Exception as exc:
+        window.showError(_friendly_error(exc))
+        print(traceback.format_exc())
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 4: py_analyze()
+#  Called from JavaScript on "Analyze Linearity" click.
+# ────────────────────────────────────────────────────────────
+def py_analyze(x_col, y_col):
+    global _current_df
+    try:
+        if _current_df is None:
+            window.showError("No data loaded. Please upload a CSV first.")
+            window.setAnalyzeLoading(False)
+            return
+
+        x_col = str(x_col)
+        y_col = str(y_col)
+
+        if x_col not in _current_df.columns:
+            raise KeyError(f"Column '{x_col}' not found in the CSV.")
+        if y_col not in _current_df.columns:
+            raise KeyError(f"Column '{y_col}' not found in the CSV.")
+        if x_col == y_col:
+            raise ValueError("X and Y cannot be the same column.")
+
+        # Coerce to numeric; non-parseable values become NaN
+        x_raw = pd.to_numeric(_current_df[x_col], errors="coerce")
+        y_raw = pd.to_numeric(_current_df[y_col], errors="coerce")
+
+        n_bad_x = int(_current_df[x_col].notna().sum() - x_raw.notna().sum())
+        n_bad_y = int(_current_df[y_col].notna().sum() - y_raw.notna().sum())
+        if n_bad_x + n_bad_y > 0:
+            print(f"[Warning] {n_bad_x} non-numeric X values, {n_bad_y} non-numeric Y values coerced to NaN.")
+
+        # Run core regression
+        results = assess_linearity(x_raw.tolist(), y_raw.tolist())
+
+        # Show zero-variance warning if present
+        if "note" in results:
+            window.showError(results["note"])
+
+        # Build and render chart
+        fig_json = build_plotly_figure(
+            x_raw.tolist(), y_raw.tolist(), results, x_col, y_col
+        )
+        window.renderPlotly(fig_json)
+
+        # Pass results dict to JS (via JSON serialisation)
+        window.renderResults(window.JSON.parse(json.dumps(results)))
+
+    except Exception as exc:
+        window.showError(_friendly_error(exc))
+        window.setAnalyzeLoading(False)
+        print(traceback.format_exc())
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 5: Helpers
+# ────────────────────────────────────────────────────────────
+def _friendly_error(exc):
+    """Translate Python exceptions into user-friendly messages."""
+    kind = type(exc).__name__
+    msg  = str(exc)
+    if "KeyError" in kind:
+        return f"Column not found: {msg}. Please check your CSV headers."
+    if "ValueError" in kind:
+        return msg   # our own ValueError messages are already human-readable
+    if "ParserError" in kind or "EmptyDataError" in kind:
+        return "Could not parse the CSV file. Ensure it is comma-separated with a header row."
+    return f"Unexpected error ({kind}): {msg}"
+
+
+# ────────────────────────────────────────────────────────────
+#  SECTION 6: Expose Python callables to JavaScript
+# ────────────────────────────────────────────────────────────
+window.pyLoadCSV = py_load_csv
+window.pyAnalyze = py_analyze
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
